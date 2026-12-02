@@ -2,6 +2,35 @@
 
 Add each user-facing update as a new dated section at the top. The first dated section is posted to the Discord changelog channel when this file changes on `main`.
 
+## 2026-11-14
+
+### Added
+
+- Set personal and recurring reminders by DM, schedule channel messages, and use `/afk` to show when you’re away.
+- Run Discord or button polls and look up members, avatars, roles, and server stats.
+- Moderate with purge, warnings, timeouts, bans, and case history.
+- Set up self-assign roles, welcome and goodbye messages, autoroles, a starboard, and private support tickets.
+- Format Discord timestamps and JSON, convert colors, generate QR codes, and hash text.
+- Follow public GitHub activity and RSS feeds, and get downtime and recovery alerts for public websites.
+
+## 2026-11-12
+
+### Fixed
+
+- Music and voice lookups now share capacity limits so activity in one server is less likely to slow down others.
+- Saved documents count toward shared storage limits. Interrupted uploads are checked for leftover files.
+- Large text checks and saved note revisions have work limits. Unclear media requests still ask for confirmation.
+- Self-hosted copies use their own owner setting and protect local settings and conversation files.
+
+## 2026-11-07
+
+### Fixed
+
+- Owaua asks you to confirm ambiguous media requests and proposals with custom settings before starting a paid job.
+- AI-suggested MP3 downloads ask for your approval. Explicit MP3 commands still start directly.
+- Replies reuse verified Owaua-generated images and videos, and incomplete AI tool responses stop before running actions.
+- Private integrations have stronger credential protection in replies and exports.
+
 ## 2026-11-06
 
 ### Changed
