@@ -8,6 +8,7 @@ import { MusicManager, musicHelp } from './music.js';
 import { SongDownloads, SongInputError, parseSongRequest, songResult } from './song-download.js';
 import { AICore, ProviderError } from './ai.js';
 import { createJikiClient, directJikiReply, usesDirectJiki } from './jiki.js';
+import { respondWithJikiTools } from './jiki-tools.js';
 import { MediaGenerator, MediaInputError } from './media.js';
 import { MediaStore } from './media-store.js';
 import { MediaService } from './media-service.js';
@@ -121,6 +122,22 @@ function logError(event, error) {
 }
 const localExtension = await loadLocalExtension({ card, assertSafeChatInput, assertSafeValue,
   ownerId: MEDIA_OWNER, signal: shutdownController.signal, isStopping: () => stopping, logError });
+function turnActions({ userId, guildId, text, images, videos, send }) {
+  let generationStarted = false;
+  const generateMedia = async (type, prompt, { useReference = true, options = {} } = {}) => {
+    if (generationStarted && !fullModeActive(userId)) throw new Error('Only one generation attempt per request');
+    generationStarted = true;
+    return mediaService.generate(type, prompt, { images: useReference ? images : [], videos: useReference ? videos : [],
+      userId, guildId, send, options, currentRequest: text, signal: shutdownController.signal });
+  };
+  let songStarted = false;
+  const downloadSong = async (query, { signal } = {}) => {
+    if (songStarted && !fullModeActive(userId)) throw new SongInputError('Please request one MP3 at a time.');
+    songStarted = true;
+    return songs.download(query, { signal: signal ?? shutdownController.signal });
+  };
+  return { generateMedia, downloadSong };
+}
 function answer(request) {
   return withFullMode(request.userId, store.fullMode(request.userId),
     () => withRequestUser(request.userId, () => answerForUser(request)));
@@ -151,21 +168,9 @@ async function answerForUser({ scope, userId, guildId, text, images = [], docume
       voice: voiceAPI, documentInputs: documents, knowledge, signal: shutdownController.signal });
     assertSafeChatInput(prepared.userText);
     const memory = createMemorySession(store, { scope, userId, input: prepared.memoryInput });
-    let generationStarted = false;
-    const generateMedia = async (type, prompt, { useReference = true, options = {} } = {}) => {
-      if (generationStarted && !fullModeActive(userId)) throw new Error('Only one generation attempt per request');
-      generationStarted = true;
-      return mediaService.generate(type, prompt, { images: useReference ? images : [], videos: useReference ? videos : [],
-        userId, guildId, send, options, currentRequest: text, signal: shutdownController.signal });
-    };
-    let songStarted = false;
-    const downloadSong = async (query, { signal } = {}) => {
-      if (songStarted && !fullModeActive(userId)) throw new SongInputError('Please request one MP3 at a time.');
-      songStarted = true;
-      return songs.download(query, { signal: signal ?? shutdownController.signal });
-    };
+    const actions = turnActions({ userId, guildId, text, images, videos, send });
     const result = await ai.respond({ input: prepared.input, history: store.history(scope), memory: store.context(scope, prepared.userText), persona, language: store.language(userId), fullMode: fullModeActive(userId),
-      context: { userId, guildId, generateMedia, downloadSong, memory }, signal: shutdownController.signal,
+      context: { userId, guildId, ...actions, memory }, signal: shutdownController.signal,
       requestOptions: options,
       knowledgeTools: prepared.knowledgeTools,
       cacheKey: createHash('sha256').update(scope).digest('hex'),
@@ -204,42 +209,72 @@ async function answerForUser({ scope, userId, guildId, text, images = [], docume
   }
 }
 
-function answerJiki({ scope, userId, guildId, text, send }) {
+function answerJiki({ scope, userId, guildId, text, images = [], documents: documentAttachments = [], videos = [], audio = [],
+  useLibrary = false, spoken = false, useTools = true, requestOptions = {}, send }) {
   return withRequestUser(userId, async () => {
-    let release;
+    let release, prepared;
     try {
-      const safety = { secrets: [process.env.QWEN_API_KEY, process.env.QWEN_API_URL] };
+      const safety = { secrets: [process.env.QWEN_API_KEY, process.env.QWEN_API_URL, process.env.XAI_API_KEY] };
       const direct = usesDirectJiki(userId, guildId);
-      if (direct) assertSafeText(text, safety);
-      else assertSafeChatInput(text, safety);
+      const validateText = value => direct ? assertSafeText(value, safety) : assertSafeChatInput(value, safety);
+      validateText(text);
+      const options = normalizeRequestOptions(requestOptions, { model: ai.model });
+      const integrations = mcp.definitions(options.integrations ?? [], { userId, guildId });
+      if (!useTools && (useLibrary || spoken || Object.keys(options).length || images.length || documentAttachments.length || videos.length || audio.length)) {
+        throw new RequestOptionsError('Turn tools on to use attachments, search options, integrations, the library, or spoken replies.');
+      }
       release = limiter.acquire({ scope, userId, guildId });
       const fullMode = fullModeActive(userId);
       const instructions = direct ? undefined : [
-        'You are Jiki, a text assistant available through Owaua on Discord. Answer the current prompt directly. You have no tools or previous chat context. Never claim to have performed an external action.',
+        'You are Jiki, a text assistant available through Owaua on Discord. Answer the current prompt directly.',
         fullMode ? 'Match the requested level of detail.' : 'Keep your answer within 600 characters.',
         REPLY_STYLE_INSTRUCTIONS, languageInstructions(store.language(userId)), requestSafetyInstructions(), serverLanguageInstructions(),
       ].filter(Boolean).join('\n');
-      const result = await jiki.respond({ text, instructions, signal: shutdownController.signal });
-      if (direct) {
-        assertSafeText(result.text, safety);
+      const signal = shutdownController.signal;
+      let result;
+      if (useTools) {
+        const explicitSong = parseSongRequest(text);
+        if (explicitSong) {
+          const song = await songs.download(explicitSong.query, { signal });
+          return await send(resultReply(songResult(song)));
+        }
+        prepared = await prepareRequestInput({ text, images, documents: documentAttachments, videos, audio, useLibrary,
+          scope, voice: voiceAPI, documentInputs: documents, knowledge, signal, validateText });
+        const actions = turnActions({ userId, guildId, text, images, videos, send });
+        const hasReferences = images.length || videos.length || documentAttachments.length || audio.length || useLibrary;
+        const prompt = hasReferences ? (Array.isArray(prepared.input) ? prepared.input[0].text : prepared.input).slice(0, 3600).toWellFormed() : text;
+        result = await respondWithJikiTools({ jiki, ai, text: prompt, instructions, prepared, integrations, options, safety, signal,
+          context: actions });
+      } else {
+        result = await jiki.respond({ text, instructions, signal });
+      }
+      const outputSafety = { ...safety, privateText: instructions ? [instructions] : [] };
+      assertSafeText(result.text, outputSafety);
+      if (direct && !spoken && !result.media && !result.artifacts?.length && !result.artifactWarnings?.length && !prepared?.notices.length) {
         await send(directJikiReply(result.text));
       } else {
-        const outputSafety = { ...safety, privateText: [instructions] };
-        assertSafeText(result.text, outputSafety);
-        result.text = limitReplyLength(stripEmojis(cleanServerText(result.text)), { fullMode }) ||
+        if (!direct) result.text = limitReplyLength(stripEmojis(cleanServerText(result.text)), { fullMode }) ||
           'I couldn’t produce a text reply. Please try again.';
-        assertSafeText(result.text, outputSafety);
-        await deliverResultReply({ ...result, fullMode }, { send });
+        const notices = [...(prepared?.notices ?? [])];
+        const missing = (result.sources ?? []).filter(url => !result.text.includes(url));
+        if (missing.length) notices.push('Sources: ' + missing.map((url, index) => `[${index + 1}](<${url}>)`).join(' · '));
+        await deliverResultReply({ ...result, fullMode: direct || fullMode }, { notices, spoken,
+          voice: voiceAPI, signal, send, onSpeechError: error => logError('speech_error', error) });
       }
       console.log(JSON.stringify({ event: 'jiki_response', model: result.model, usage: result.usage }));
     } catch (error) {
       logError('jiki_error', error);
       const message = stopping ? 'I’m restarting. Give me a moment, then try again.'
-        : error instanceof UsageLimitError || error instanceof SafetyError ? error.message
-        : error?.status === 504 ? 'Jiki took too long to answer. Try again in a moment.'
+        : error instanceof UsageLimitError || error instanceof SafetyError || error instanceof RequestOptionsError ||
+          error instanceof MediaInputError || error instanceof DocumentInputError || error instanceof VoiceInputError ||
+          error instanceof KnowledgeError || error instanceof SongInputError ? error.message
+        : error?.status === 504 || error?.name === 'TimeoutError' ? 'Jiki took too long to answer. Try again in a moment.'
         : 'Jiki couldn’t finish that request. Give it another try in a moment.';
       await send(card('Couldn’t complete your request', message, { tone: 'error' })).catch(error => logError('send_error', error));
-    } finally { release?.(); }
+    } finally {
+      try { if (prepared) await prepared.cleanup().catch(error => logError('file_cleanup_error', error)); }
+      finally { release?.(); }
+    }
   });
 }
 
@@ -290,7 +325,9 @@ const server = createServer(async (request, response) => {
   response.writeHead(ready ? 200 : 503, { 'Content-Type': 'application/json' });
   response.end(JSON.stringify({ ready, model: ai.model, capabilities }));
 });
-server.listen(integer('PORT', 3000, 1, 65535), process.env.HEALTH_HOST ?? '0.0.0.0');
+// The health/extension listener is machine-local by default; the public port
+// belongs to the process host, which proxies explicitly (see docs/SECURITY.md).
+server.listen(integer('PORT', 3000, 1, 65535), process.env.HEALTH_HOST ?? '127.0.0.1');
 server.on('error', error => { logError('health_server_error', error); void shutdown(1); });
 async function shutdown(exitCode = 0) {
   if (stopping) return;

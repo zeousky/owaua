@@ -16,7 +16,7 @@ Add each user-facing update as a new dated section at the top. The first dated s
 
 ### Added
 
-- Ask Jiki, the Qwen3.5 9B model, with `/jiki prompt:…` or `.jiki …`. Each question is a separate text request with no previous chat history.
+- Jiki can now choose Owaua’s tools for web and X search, Python calculations, attachments, media, memory, exports, and more. Use `tools:false` for a direct model reply.
 
 ## 2026-11-02
 

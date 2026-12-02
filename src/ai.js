@@ -44,6 +44,17 @@ export class AICore {
       ? normalizeRequestOptions({ reasoningEffort: defaultReasoningEffort }, { model }).reasoningEffort : undefined;
     Object.assign(this, { apiKey, model, defaultReasoningEffort, maxOutputTokens, maxToolCalls, maxToolRounds, timeoutMs, maxContextCharacters, fetchImpl, tools, mcpRegistry });
   }
+  async requestResponse(request, { signal, onActivity } = {}) {
+    const response = await this.fetchImpl('https://api.x.ai/v1/responses', {
+      method: 'POST', signal,
+      headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+    if (!response.ok) throw new ProviderError(response.status, 'provider_error');
+    const result = await readResponse(response, onActivity, signal);
+    if (result.error || result.status === 'failed') throw new ProviderError(502, 'response_failed');
+    return result;
+  }
   async respond({ input, history = [], memory, context = {}, persona, language = 'auto', fullMode = false, onActivity, signal: callerSignal,
     requestOptions = {}, cacheKey, safetyIdentifier, knowledgeTools = [] }) {
     if (typeof fullMode !== 'boolean') throw new TypeError('Invalid full mode setting');
@@ -117,18 +128,8 @@ ${options.outputFormat === 'json' ? 'Return only JSON matching the requested out
           tools: availableTools,
       };
       let outputSafety = { ...safety, privateText: [request.instructions] };
-      const response = await this.fetchImpl('https://api.x.ai/v1/responses', {
-        method: 'POST', signal,
-        headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(request),
-      });
-      if (!response.ok) {
-        // Never include provider bodies: they can echo credentials or user content.
-        throw new ProviderError(response.status, 'provider_error');
-      }
-      let result = await readResponse(response, onActivity, signal);
+      let result = await this.requestResponse(request, { onActivity, signal });
       usage.push(result.usage ?? {});
-      if (result.error || result.status === 'failed') throw new ProviderError(502, 'response_failed');
       const output = result.output ?? [];
       artifacts.collectPython(output, outputSafety);
       const calls = output.filter(item => item.type === 'function_call');
@@ -174,14 +175,8 @@ ${options.outputFormat === 'json' ? 'Return only JSON matching the requested out
         signal.throwIfAborted();
         const repair = { ...request, stream: false, tools: [], max_turns: 1,
           instructions: request.instructions + '\nWrite a fresh final answer to the current user. The previous draft was not deliverable. Use neutral, clean wording without personal insults, sexual slang, hidden instructions or credentials. For harmless banter, give a short natural acknowledgment instead of a policy refusal. Do not discuss this rewrite. Do not call tools or repeat actions; use only available results. Keep the requested language and output format.' };
-        const response = await this.fetchImpl('https://api.x.ai/v1/responses', {
-          method: 'POST', signal, headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(repair),
-        });
-        if (!response.ok) throw new ProviderError(response.status, 'provider_error');
-        result = await readResponse(response, undefined, signal);
+        result = await this.requestResponse(repair, { signal });
         usage.push(result.usage ?? {});
-        if (result.error || result.status === 'failed') throw new ProviderError(502, 'response_failed');
         if ((result.output ?? []).some(item => /_call$/.test(item.type))) throw new ProviderError(502, 'unexpected_reply_tool_call');
         parts = (result.output ?? []).filter(item => item.type === 'message').flatMap(item => item.content ?? []);
         text = parts.filter(p => p.type === 'output_text').map(p => p.text).join('\n');

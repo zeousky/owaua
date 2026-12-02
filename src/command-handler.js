@@ -29,7 +29,7 @@ export function createCommandHandler({ allowed, isStopping, store, mediaStore, u
       }
       if (interaction.commandName === 'integrations') return await interaction.reply({ ...card('',
         mcp.list({ userId: interaction.user.id, guildId: interaction.guildId })
-          .map(server => `\`${server.label}\` — ${server.description}`).join('\n') + '\n\nChoose labels with /ask integrations:... for that request only.'), flags: 64 });
+          .map(server => `\`${server.label}\` — ${server.description}`).join('\n') + '\n\nChoose labels with /ask or /jiki integrations:... for that request only.'), flags: 64 });
       if (interaction.commandName === 'speak') return await standalone(interaction, () => handleSpeakCommand(interaction, voiceAPI, { signal,
         onUsage: data => console.log(JSON.stringify({ event: 'voice_usage', ...data })) }));
       if (interaction.commandName === 'transcribe') return await standalone(interaction, () => handleTranscribeCommand(interaction, voiceAPI, { signal,
@@ -50,30 +50,31 @@ export function createCommandHandler({ allowed, isStopping, store, mediaStore, u
         store.reset(scope);
         return await interaction.reply({ ...card('A fresh start', 'Fresh start — I’ve cleared your conversation history and saved notes in this channel.', { tone: 'success' }), flags: 64 });
       }
-      if (interaction.commandName === 'jiki') {
-        if (!answerJiki) return await interaction.reply(card('', 'Jiki is unavailable right now.'));
-        const text = interaction.options.getString('prompt', true);
-        if (!text.trim()) return await interaction.reply(card('', 'Enter a text prompt for Jiki.', { tone: 'warning' }));
-        await interaction.deferReply();
-        return await answerJiki({ scope, userId: interaction.user.id, guildId: interaction.guildId,
-          text, send: payload => interaction.editReply(payload) });
-      }
-      if (interaction.commandName !== 'ask') return;
+      const isJiki = interaction.commandName === 'jiki';
+      if (!isJiki && interaction.commandName !== 'ask') return;
+      if (isJiki && !answerJiki) return await interaction.reply(card('', 'Jiki is unavailable right now.'));
+      const text = interaction.options.getString('prompt', true);
+      if (isJiki && !text.trim()) return await interaction.reply(card('', 'Enter a text prompt for Jiki.', { tone: 'warning' }));
       let attachments;
       try {
         const supplied = ['image', 'file', 'video', 'audio'].map(name => interaction.options.getAttachment(name)).filter(Boolean);
-        attachments = requestAttachments({ attachments: new Map(supplied.map((a, i) => [i, a])) }, undefined, client.user.id);
+        const reference = isJiki && !supplied.length && interaction.sourceMessage?.reference?.messageId
+          ? await interaction.sourceMessage.fetchReference().catch(() => null) : null;
+        attachments = requestAttachments({ attachments: new Map(supplied.map((a, i) => [i, a])) }, reference, client.user.id);
       } catch (error) {
         return await interaction.reply({ ...card('Owaua', error.message, { tone: 'warning' }), flags: 64 });
       }
       await interaction.deferReply();
-      await answer({ scope, userId: interaction.user.id, guildId: interaction.guildId, text: interaction.options.getString('prompt', true),
+      const respond = isJiki ? answerJiki : answer;
+      await respond({ scope, userId: interaction.user.id, guildId: interaction.guildId, text,
         useLibrary: interaction.options.getBoolean('library') ?? false, spoken: interaction.options.getBoolean('spoken') ?? false,
+        ...(isJiki ? { useTools: interaction.options.getBoolean('tools') ?? true } : {}),
         ...attachments, requestOptions: {
-          reasoningEffort: interaction.options.getString('reasoning'), webDomains: interaction.options.getString('web_domains'),
-          xHandles: interaction.options.getString('x_handles'), fromDate: interaction.options.getString('from_date'),
-          toDate: interaction.options.getString('to_date'), visualSearch: interaction.options.getBoolean('visual_search'),
-          outputFormat: interaction.options.getString('output'), schema: interaction.options.getString('schema'), integrations: interaction.options.getString('integrations'),
+          webDomains: interaction.options.getString('web_domains'), xHandles: interaction.options.getString('x_handles'),
+          fromDate: interaction.options.getString('from_date'), toDate: interaction.options.getString('to_date'),
+          visualSearch: interaction.options.getBoolean('visual_search'), integrations: interaction.options.getString('integrations'),
+          ...(isJiki ? {} : { reasoningEffort: interaction.options.getString('reasoning'),
+            outputFormat: interaction.options.getString('output'), schema: interaction.options.getString('schema') }),
         }, send: payload => interaction.editReply(payload) });
     } catch (error) {
       if (error instanceof PrefixPrivateReplyError) {

@@ -5,10 +5,10 @@ import { fullModeActive } from './full-mode.js';
 // Keep temporary uploads separate from borrowed library Files. Cleanup must
 // never delete a document that the requester explicitly saved for future use.
 export async function prepareRequestInput({ text, images = [], documents = [], videos = [], audio = [],
-  useLibrary = false, scope, voice, documentInputs, knowledge, signal }) {
+  useLibrary = false, scope, voice, documentInputs, knowledge, signal, validateText = assertSafeChatInput }) {
   let uploaded;
   try {
-    assertSafeChatInput(text);
+    validateText(text);
     let userText = text;
     if (audio.length) {
       if (!fullModeActive() && audio.length !== 1) throw new VoiceInputError('Please attach one audio recording per question.');
@@ -18,7 +18,7 @@ export async function prepareRequestInput({ text, images = [], documents = [], v
         userText += `\n\n[Transcript of your attached audio]\n${transcript.text}`;
       }
     }
-    assertSafeChatInput(userText);
+    validateText(userText);
     uploaded = await documentInputs.upload(documents, { signal });
     const library = useLibrary ? await knowledge.context(scope, userText, { signal }) :
       { input: [], tools: [], total: 0, selected: 0, names: [] };

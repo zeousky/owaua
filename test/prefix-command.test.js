@@ -154,7 +154,7 @@ function dependencies(overrides = {}) {
 }
 
 const routes = [
-  '.ask Hello library:true spoken:true reasoning:high output:json', '.jiki Explain why the sky is blue.', '.reset', '.help', '.language Hungarian',
+  '.ask Hello library:true spoken:true reasoning:high output:json', '.jiki Explain why the sky is blue. library:true integrations:docs', '.reset', '.help', '.language Hungarian',
   '.persona set description:"Talk like a pirate"', '.persona view', '.persona reset',
   '.memory view page:1', '.memory remember key:hobby text:"I like hiking"', '.memory forget id:1', '.memory clear', '.memory pause', '.memory resume',
   '.jobs', '.usage', '.knowledge list', '.knowledge add', '.knowledge forget id:1', '.knowledge clear',
@@ -186,7 +186,15 @@ for (const route of routes) {
       const [[action, { send, ...request }]] = calls;
       assert.equal(action, 'answerJiki');
       assert.equal(typeof send, 'function');
-      assert.deepEqual(request, { scope, userId: actor, guildId: 'guild', text: 'Explain why the sky is blue.' });
+      assert.equal(request.scope, scope);
+      assert.equal(request.userId, actor);
+      assert.equal(request.guildId, 'guild');
+      assert.equal(request.text, 'Explain why the sky is blue.');
+      assert.equal(request.useTools, true);
+      assert.equal(request.useLibrary, true);
+      assert.equal(request.requestOptions.integrations, 'docs');
+      assert.equal(request.images.length, 1);
+      assert.equal(request.documents[0], files[1]);
       assert.equal(interaction.sourceMessage.publicReplies[0].content, 'Working on it…');
       assert.equal(interaction.sourceMessage.edits[0].content, 'mock Jiki answer');
     }

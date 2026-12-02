@@ -6,6 +6,7 @@ data/
 .railway/
 *.log
 .DS_Store
+.idea/
 src/local/
 test/local/
 
